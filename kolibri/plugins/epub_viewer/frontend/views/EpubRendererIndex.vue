@@ -99,6 +99,17 @@
         class="navigation-and-epubjs"
         :style="{ backgroundColor }"
       >
+        <div
+          v-if="foliateMode"
+          class="foliate-badge"
+          :style="{
+            backgroundColor: $themeTokens.primary,
+            color: $themeTokens.textInverted,
+            borderColor: $themeTokens.fineLine,
+          }"
+        >
+          Experimental foliate mode
+        </div>
         <div class="column epubjs-navigation">
           <NextButton
             v-if="contentIsRtl"
@@ -120,10 +131,21 @@
           />
         </div>
         <div
+          v-if="!foliateMode"
           ref="epubjsContainer"
           class="column epubjs-parent"
           :style="{ backgroundColor }"
         ></div>
+        <div
+          v-else
+          class="column foliate-parent"
+          :style="{ backgroundColor }"
+        >
+          <div
+            ref="foliateContainer"
+            class="foliate-container"
+          ></div>
+        </div>
         <div class="column epubjs-navigation">
           <PreviousButton
             v-if="contentIsRtl"
@@ -260,6 +282,10 @@
       return {
         book: null,
         rendition: null,
+        foliateView: null,
+        foliateMode: false,
+        foliateAtStart: true,
+        foliateAtEnd: false,
         toc: [],
         loaded: false,
         errorLoading: false,
@@ -279,9 +305,15 @@
     },
     computed: {
       isAtStart() {
+        if (this.foliateMode) {
+          return this.foliateAtStart;
+        }
         return get(this.rendition, 'location.atStart', false);
       },
       isAtEnd() {
+        if (this.foliateMode) {
+          return this.foliateAtEnd;
+        }
         return get(this.rendition, 'location.atEnd', false);
       },
       savedLocation() {
@@ -427,12 +459,16 @@
       this.visitedPages = this.savedVisitedPages || {};
     },
     beforeMount() {
+      this.foliateMode = new URLSearchParams(window.location.search).get('epubEngine') === 'foliate';
+
       global.ePub = Epub;
-      this.book = new Epub(this.epubURL);
-      this.book.on(EVENTS.BOOK.OPEN_FAILED, err => {
-        this.errorLoading = true;
-        this.reportLoadingError(err);
-      });
+      if (!this.foliateMode) {
+        this.book = new Epub(this.epubURL);
+        this.book.on(EVENTS.BOOK.OPEN_FAILED, err => {
+          this.errorLoading = true;
+          this.reportLoadingError(err);
+        });
+      }
 
       const { theme = this.theme, fontSize = this.fontSize } =
         Lockr.get(EPUB_RENDERER_SETTINGS_KEY) || {};
@@ -440,6 +476,13 @@
       this.fontSize = fontSize;
     },
     mounted() {
+      if (this.foliateMode) {
+        Promise.all([this.cssPromise]).then(() => {
+          this.initializeFoliatePoC();
+        });
+        return;
+      }
+
       Promise.all([this.cssPromise, this.book.ready]).then(() => {
         if (this.book.navigation) {
           this.toc = this.book.navigation.toc;
@@ -516,12 +559,73 @@
       this.$emit('stopTracking');
       window.removeEventListener('mousedown', this.handleMouseDown, { passive: true });
       clearInterval(this.updateContentStateInterval);
+      if (this.foliateView && this.foliateView.removeEventListener) {
+        this.foliateView.removeEventListener('relocate', this.handleFoliateRelocate);
+      }
     },
     destroyed() {
       delete global.ePub;
     },
     methods: {
+      initializeFoliatePoC() {
+        this.loaded = false;
+
+        Promise.resolve()
+          .then(() => import('foliate-js/view.js'))
+          .then(() => this.$nextTick())
+          .then(() => {
+            const container = this.$refs.foliateContainer;
+            if (!container) {
+              throw new Error('Missing foliate container');
+            }
+
+            const view = document.createElement('foliate-view');
+            view.setAttribute('flow', 'paginated');
+            view.style.display = 'block';
+            view.style.width = '100%';
+            view.style.height = '100%';
+            container.appendChild(view);
+            this.foliateView = view;
+            this.foliateView.addEventListener('relocate', this.handleFoliateRelocate);
+
+            return this.foliateView.open(this.epubURL);
+          })
+          .then(() => {
+            this.errorLoading = false;
+            this.loaded = true;
+            this.locations = Array.from({ length: 100 }, (_, index) => index);
+            this.$emit('startTracking');
+            this.updateContentStateInterval = setInterval(this.updateProgress, 30000);
+          })
+          .catch(err => {
+            this.errorLoading = true;
+            this.reportLoadingError(err);
+          });
+      },
+      handleFoliateRelocate(event) {
+        const detail = event && event.detail ? event.detail : {};
+        const fraction = Math.max(Math.min(Number(detail.fraction) || 0, 1), 0);
+        this.sliderValue = Math.round(fraction * 100);
+        this.currentLocation = JSON.stringify({
+          engine: 'foliate',
+          index: detail.index,
+          fraction,
+        });
+        this.foliateAtStart = this.sliderValue <= 0;
+        this.foliateAtEnd = this.sliderValue >= 100;
+        if (this.foliateAtEnd) {
+          this.finish();
+        }
+        this.updateProgress();
+        this.updateContentState();
+      },
       updateProgress() {
+        if (this.foliateMode) {
+          const progress = (this.sliderValue || 0) / 100;
+          this.$emit('updateProgress', progress);
+          return;
+        }
+
         if (this.locations.length > 0) {
           if (this.forceDurationBasedProgress) {
             // update progress using total time user has spent on the epub
@@ -581,6 +685,20 @@
           .shift();
       },
       handleKeyUps(event) {
+        if (this.foliateMode) {
+          switch (event.which) {
+            case 37:
+              this.goToPreviousPage();
+              break;
+            case 39:
+              this.goToNextPage();
+              break;
+            default:
+              break;
+          }
+          return;
+        }
+
         const focus = () => {
           const view = this.getIFrameView();
           if (view) {
@@ -617,12 +735,21 @@
         this.sideBarOpen = null;
       },
       goToNextPage() {
+        if (this.foliateMode && this.foliateView && this.foliateView.next) {
+          return Promise.resolve(this.foliateView.next());
+        }
         return this.rendition.next();
       },
       goToPreviousPage() {
+        if (this.foliateMode && this.foliateView && this.foliateView.prev) {
+          return Promise.resolve(this.foliateView.prev());
+        }
         return this.rendition.prev();
       },
       jumpToLocation(locationToJumpTo) {
+        if (this.foliateMode && this.foliateView && this.foliateView.goTo) {
+          return Promise.resolve(this.foliateView.goTo(locationToJumpTo));
+        }
         return this.rendition.display(locationToJumpTo);
       },
       toggleMenu(sideBarName) {
@@ -636,9 +763,15 @@
         this.toggleMenu(SIDE_BARS.TOC);
       },
       handleSearchToggle() {
+        if (this.foliateMode) {
+          return;
+        }
         this.toggleMenu(SIDE_BARS.SEARCH);
       },
       handleSettingToggle() {
+        if (this.foliateMode) {
+          return;
+        }
         this.toggleMenu(SIDE_BARS.SETTINGS);
       },
       handleTocNavigation(item) {
@@ -677,11 +810,17 @@
       setTheme(theme) {
         this.theme = theme;
         this.persistSettings({ theme });
+        if (this.foliateMode) {
+          return;
+        }
         this.updateRenditionTheme(this.themeStyle);
       },
       setFontSize(fontSize) {
         this.fontSize = fontSize;
         this.persistSettings({ fontSize });
+        if (this.foliateMode) {
+          return;
+        }
         this.updateRenditionTheme(this.themeStyle);
 
         if (this.scrolled) {
@@ -774,6 +913,9 @@
         this.updateContentState();
       },
       handleSliderChanged(newSliderValue) {
+        if (this.foliateMode) {
+          return;
+        }
         const indexOfLocationToJumpTo = Math.floor(
           (this.locations.length - 1) * (newSliderValue / 100),
         );
@@ -916,6 +1058,18 @@
     white-space: nowrap;
   }
 
+  .foliate-badge {
+    position: absolute;
+    top: 8px;
+    left: 50%;
+    z-index: 1;
+    padding: 4px 8px;
+    white-space: normal;
+    border: solid 1px;
+    border-radius: 4px;
+    transform: translateX(-50%);
+  }
+
   .epubjs-navigation {
     width: $navigation-button-normal;
   }
@@ -923,6 +1077,18 @@
   .epubjs-parent {
     position: relative;
     width: calc(100% - (#{$navigation-button-normal} * 2));
+  }
+
+  .foliate-parent {
+    position: relative;
+    width: calc(100% - (#{$navigation-button-normal} * 2));
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .foliate-container {
+    width: 100%;
+    height: 100%;
   }
 
   /deep/ .epub-container {

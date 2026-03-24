@@ -7,6 +7,7 @@
     "browserify-zlib": "^0.2.0",
     "epubjs": "0.3.84",
     "event-emitter": "^0.3.5",
+    "foliate-js": "^1.0.1",
     "kolibri": "workspace:*",
     "kolibri-common": "workspace:*",
     "kolibri-design-system": "catalog:",
