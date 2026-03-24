@@ -1,21 +1,31 @@
 <template>
 
-  <KSelect
-    multiple
-    :label="fieldLabel"
-    :options="selectOptions"
-    :value="selectValue"
-    :disabled="disabled"
-    :truncateOptionsLabel="false"
-    @select="onSelect"
-  >
-    <template
-      v-if="selectValue.length"
-      #display
+  <div>
+    <KSelect
+      multiple
+      :label="fieldLabel"
+      :ariaLabel="selectedClassesA11yLabel"
+      :options="selectOptions"
+      :value="selectValue"
+      :disabled="disabled"
+      :truncateOptionsLabel="false"
+      @select="onSelect"
     >
-      <span> {{ displayText }} </span>
-    </template>
-  </KSelect>
+      <template
+        v-if="selectValue.length"
+        #display
+      >
+        <span> {{ displayText }} </span>
+      </template>
+    </KSelect>
+
+    <span
+      class="screen-reader-only"
+      aria-live="polite"
+    >
+      {{ selectedClassesA11yLabel }}
+    </span>
+  </div>
 
 </template>
 
@@ -23,6 +33,7 @@
 <script>
 
   import { computed, toRefs } from 'vue';
+  import { coreStrings } from 'kolibri/uiText/commonCoreStrings';
   import { bulkUserManagementStrings } from 'kolibri-common/strings/bulkUserManagementStrings';
   import { localeCompare } from 'kolibri/utils/i18n';
 
@@ -80,6 +91,17 @@
         return displayValues.map(option => option.label).join(', ');
       });
 
+      const selectedClassesA11yLabel = computed(() => {
+        const selectedCount = selectValue.value.filter(option => option.value !== ALL_VALUE).length;
+        if (!selectedCount) {
+          return coreStrings.noOptionsSelectedLabel$();
+        }
+        if (selectedCount === classes.value.length) {
+          return coreStrings.allNOptionsSelectedLabel$();
+        }
+        return displayText.value;
+      });
+
       const onSelect = (option, { selected }) => {
         // `selected` represents whether the option is currently selected or not
         const shouldSelect = !selected;
@@ -103,6 +125,7 @@
         fieldLabel,
         selectValue,
         displayText,
+        selectedClassesA11yLabel,
         selectOptions,
       };
     },
@@ -136,6 +159,18 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+  }
+
+  .screen-reader-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
 
 </style>
